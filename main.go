@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -54,6 +55,37 @@ var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("fec0::/10"),
 }
 
+// localIPs returns the IP addresses assigned to the host's own interfaces,
+// like getifaddrs(3), so a connection back to the host itself is rejected even
+// when the address is globally routable.
+var localIPs = sync.OnceValues(loadLocalIPs)
+
+func loadLocalIPs() (map[netip.Addr]struct{}, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list network interfaces: %w", err)
+	}
+	ips := make(map[netip.Addr]struct{})
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			return nil, fmt.Errorf("failed to list addresses of %s: %w", iface.Name, err)
+		}
+		for _, addr := range addrs {
+			ipnet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(ipnet.IP)
+			if !ok {
+				continue
+			}
+			ips[ip.Unmap()] = struct{}{}
+		}
+	}
+	return ips, nil
+}
+
 // checkPublicAddress is used as net.Dialer.ControlContext to reject
 // connections to non-public IPs after name resolution and before connecting.
 func checkPublicAddress(_ context.Context, _, address string, _ syscall.RawConn) error {
@@ -65,7 +97,14 @@ func checkPublicAddress(_ context.Context, _, address string, _ syscall.RawConn)
 	if err != nil {
 		return fmt.Errorf("invalid connection IP %q: %w", host, err)
 	}
-	ip = ip.Unmap()
+	local, err := localIPs()
+	if err != nil {
+		return fmt.Errorf("paranoid mode: failed to list local interface addresses: %w", err)
+	}
+	return checkAddress(ip.Unmap(), local)
+}
+
+func checkAddress(ip netip.Addr, local map[netip.Addr]struct{}) error {
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
 		return fmt.Errorf("paranoid mode: connection to non-public IP %s is forbidden", ip)
 	}
@@ -73,6 +112,9 @@ func checkPublicAddress(_ context.Context, _, address string, _ syscall.RawConn)
 		if prefix.Contains(ip) {
 			return fmt.Errorf("paranoid mode: connection to non-public IP %s is forbidden", ip)
 		}
+	}
+	if _, ok := local[ip]; ok {
+		return fmt.Errorf("paranoid mode: connection to local interface IP %s is forbidden", ip)
 	}
 	return nil
 }

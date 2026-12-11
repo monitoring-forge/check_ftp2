@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +136,43 @@ func Test_checkPublicAddress(t *testing.T) {
 	}
 }
 
+func Test_checkAddress_localInterface(t *testing.T) {
+	// グローバルユニキャストであっても自身のインターフェースに付いたIPは拒否する
+	local := map[netip.Addr]struct{}{
+		netip.MustParseAddr("2001:db8::1"): {},
+		netip.MustParseAddr("8.8.8.8"):     {},
+	}
+	err := checkAddress(netip.MustParseAddr("2001:db8::1"), local)
+	if err == nil || !strings.Contains(err.Error(), "local interface IP") {
+		t.Fatalf("checkAddress() = %v, want local interface IP error", err)
+	}
+	err = checkAddress(netip.MustParseAddr("8.8.8.8"), local)
+	if err == nil || !strings.Contains(err.Error(), "local interface IP") {
+		t.Fatalf("checkAddress() = %v, want local interface IP error", err)
+	}
+	if err := checkAddress(netip.MustParseAddr("1.1.1.1"), local); err != nil {
+		t.Fatalf("checkAddress() = %v, want no error", err)
+	}
+}
+
+func Test_loadLocalIPs(t *testing.T) {
+	ips, err := loadLocalIPs()
+	if err != nil {
+		t.Fatalf("loadLocalIPs() error = %v", err)
+	}
+	// ループバックを持つホストでは必ず 127.0.0.1 と ::1 が含まれる
+	for _, s := range []string{"127.0.0.1", "::1"} {
+		if _, ok := ips[netip.MustParseAddr(s)]; !ok {
+			t.Errorf("loadLocalIPs() does not contain %s", s)
+		}
+	}
+
+	err = checkPublicAddress(context.Background(), "tcp", "127.0.0.1:21", nil)
+	if err == nil || !strings.Contains(err.Error(), "paranoid mode") {
+		t.Fatalf("checkPublicAddress() = %v, want paranoid mode error", err)
+	}
+}
+
 func TestDoConnect_paranoid(t *testing.T) {
 	driver := newFtpTestDriver(t, false, ftpserver.ClearOrEncrypted)
 	server := startTestFTPServer(t, driver)
@@ -159,5 +197,40 @@ func TestDoConnect_paranoid(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+func Test_checkPublicAddress_rejectsLocalInterfaceIP(t *testing.T) {
+	orig := localIPs
+	t.Cleanup(func() { localIPs = orig })
+	// グローバルなアドレスでも自身のインターフェースに付いていれば拒否される。
+	// 判定は接続前に行われるため、実際には到達しない。
+	localIPs = func() (map[netip.Addr]struct{}, error) {
+		return map[netip.Addr]struct{}{
+			netip.MustParseAddr("8.8.8.8"): {},
+		}, nil
+	}
+
+	opts := &Opt{Timeout: 5 * time.Second, Hostname: "8.8.8.8", Port: 21, Paranoid: true}
+	_, err := opts.doConnect()
+	if err == nil {
+		t.Fatal("doConnect should fail for a local interface IP")
+	}
+	if !strings.Contains(err.Error(), "local interface IP") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func Test_checkPublicAddress_interfaceListError(t *testing.T) {
+	orig := localIPs
+	t.Cleanup(func() { localIPs = orig })
+	localIPs = func() (map[netip.Addr]struct{}, error) {
+		return nil, errors.New("getifaddrs failed")
+	}
+
+	// 判定できない場合は接続させない (fail closed)
+	err := checkPublicAddress(context.Background(), "tcp", "8.8.8.8:21", nil)
+	if err == nil || !strings.Contains(err.Error(), "getifaddrs failed") {
+		t.Fatalf("checkPublicAddress() = %v, want interface list error", err)
 	}
 }

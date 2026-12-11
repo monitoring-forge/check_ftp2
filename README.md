@@ -122,13 +122,23 @@ check_ftp2 -H ftp.example.com -p 21 --paranoid
 
 Paranoid mode checks each resolved IP immediately before connecting and rejects
 loopback, private, link-local, shared carrier-grade NAT, multicast, unspecified,
-and other non-public addresses. It applies to both the control connection and
-FTP data connections (including PASV/PORT addresses supplied by the server),
-and a rejected connection returns CRITICAL:
+and other non-public addresses. Addresses assigned to the host's own network
+interfaces (as reported by `getifaddrs(3)`) are rejected as well, even when they
+are globally routable. It applies to both the control connection and FTP data
+connections (including PASV/PORT addresses supplied by the server), and a
+rejected connection returns CRITICAL:
 
 ```
 FTP CRITICAL: connection failed: paranoid mode: connection to non-public IP 127.0.0.1 is forbidden on 127.0.0.1 port 21 []
 ```
+
+```
+FTP CRITICAL: connection failed: paranoid mode: connection to local interface IP 203.0.113.10 is forbidden on ftp.example.com port 21 []
+```
+
+If the interface addresses cannot be listed, the connection is rejected as
+CRITICAL. Interface enumeration relies on Unix `getifaddrs(3)`; on platforms
+without it (e.g. Windows) only the non-public address checks apply.
 
 It is disabled by default; in particular, the default hostname `127.0.0.1` is
 rejected when enabled. Network-level controls are still needed where address
