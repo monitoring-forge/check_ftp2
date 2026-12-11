@@ -102,7 +102,7 @@ func checkPublicAddress(_ context.Context, _, address string, _ syscall.RawConn)
 	if err != nil {
 		return fmt.Errorf("paranoid mode: failed to list local interface addresses: %w", err)
 	}
-	return checkAddress(ip.Unmap(), local)
+	return checkAddress(ip.WithZone("").Unmap(), local)
 }
 
 func checkAddress(ip netip.Addr, local map[netip.Addr]struct{}) error {
