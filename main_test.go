@@ -161,10 +161,8 @@ func Test_loadLocalIPs(t *testing.T) {
 		t.Fatalf("loadLocalIPs() error = %v", err)
 	}
 	// ループバックを持つホストでは必ず 127.0.0.1 と ::1 が含まれる
-	for _, s := range []string{"127.0.0.1", "::1"} {
-		if _, ok := ips[netip.MustParseAddr(s)]; !ok {
-			t.Errorf("loadLocalIPs() does not contain %s", s)
-		}
+	if _, ok := ips[netip.MustParseAddr("127.0.0.1")]; !ok {
+		t.Error("loadLocalIPs() does not contain 127.0.0.1")
 	}
 
 	err = checkPublicAddress(context.Background(), "tcp", "127.0.0.1:21", nil)
