@@ -6,8 +6,10 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jlaffaye/ftp"
@@ -40,7 +42,49 @@ type Opt struct {
 	TCP4      bool          `short:"4" description:"use tcp4 only"`
 	TCP6      bool          `short:"6" description:"use tcp6 only"`
 	VerifySSL bool          `long:"verify-ssl" description:"Verify SSL certificate, --sni must be specified"`
+	Paranoid  bool          `long:"paranoid" description:"reject local and private connection addresses"`
 	Version   bool          `short:"v" long:"version" description:"Show version"`
+}
+
+var nonPublicPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("fec0::/10"),
+}
+
+// checkPublicAddress is used as net.Dialer.ControlContext to reject
+// connections to non-public IPs after name resolution and before connecting.
+func checkPublicAddress(_ context.Context, _, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("invalid connection address %q: %w", address, err)
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return fmt.Errorf("invalid connection IP %q: %w", host, err)
+	}
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return fmt.Errorf("paranoid mode: connection to non-public IP %s is forbidden", ip)
+	}
+	for _, prefix := range nonPublicPrefixes {
+		if prefix.Contains(ip) {
+			return fmt.Errorf("paranoid mode: connection to non-public IP %s is forbidden", ip)
+		}
+	}
+	return nil
+}
+
+func (o *Opt) dialer() *net.Dialer {
+	dialer := &net.Dialer{
+		Timeout:   o.Timeout,
+		KeepAlive: 30 * time.Second,
+	}
+	if o.Paranoid {
+		dialer.ControlContext = checkPublicAddress
+	}
+	return dialer
 }
 
 func (o *Opt) dialOptions() []ftp.DialOption {
@@ -59,11 +103,11 @@ func (o *Opt) dialOptions() []ftp.DialOption {
 		options = append(options, ftp.DialWithExplicitTLS(tlsConfig))
 	}
 
+	// The FTP control and data connections share this dial function, so
+	// paranoid mode also rejects client-requested data connections (PORT/PASV)
+	// to non-public addresses.
 	dialFunc := func(_, _ string) (net.Conn, error) {
-		dialer := &net.Dialer{
-			Timeout:   o.Timeout,
-			KeepAlive: 30 * time.Second,
-		}
+		dialer := o.dialer()
 		tcpMode := "tcp"
 		if o.TCP4 {
 			tcpMode = "tcp4"
