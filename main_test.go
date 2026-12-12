@@ -3,12 +3,12 @@ package main
 import (
 	"context"
 	"errors"
-	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
 	ftpserver "github.com/fclairamb/ftpserverlib"
+	"github.com/monitoring-forge/egressguard"
 )
 
 func Test_replaceReplacer(t *testing.T) {
@@ -96,79 +96,47 @@ func Test_opt_verifyOptions(t *testing.T) {
 	}
 }
 
-func Test_checkPublicAddress(t *testing.T) {
-	tests := []struct {
-		address string
-		allowed bool
-	}{
-		{"8.8.8.8:21", true},
-		{"[2606:4700:4700::1111]:21", true},
-		{"[::ffff:8.8.8.8]:21", true},
-		{"127.0.0.1:21", false},
-		{"10.0.0.1:21", false},
-		{"172.31.0.1:21", false},
-		{"192.168.1.1:21", false},
-		{"169.254.169.254:21", false},
-		{"100.64.0.1:21", false},
-		{"0.1.2.3:21", false},
-		{"240.0.0.1:21", false},
-		{"224.0.0.1:21", false},
-		{"[::1]:21", false},
-		{"[::]:21", false},
-		{"[fc00::1]:21", false},
-		{"[fe80::1]:21", false},
-		{"[fec0::1]:21", false},
-		{"[::ffff:127.0.0.1]:21", false},
-		{"[::ffff:10.0.0.1]:21", false},
-		{"not-an-ip:21", false},
-		{"invalid", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.address, func(t *testing.T) {
-			err := checkPublicAddress(context.Background(), "tcp", tt.address, nil)
-			if tt.allowed && err != nil {
-				t.Errorf("checkPublicAddress(%q) = %v, want no error", tt.address, err)
-			}
-			if !tt.allowed && err == nil {
-				t.Fatalf("checkPublicAddress(%q) = nil, want error", tt.address)
-			}
-		})
-	}
-}
+func Test_Opt_dialer(t *testing.T) {
+	t.Run("paranoid disabled", func(t *testing.T) {
+		dialer, err := (&Opt{Timeout: time.Second}).dialer()
+		if err != nil {
+			t.Fatalf("dialer() error = %v", err)
+		}
+		if dialer.ControlContext != nil {
+			t.Fatal("ControlContext should be nil when paranoid mode is disabled")
+		}
+	})
 
-func Test_checkAddress_localInterface(t *testing.T) {
-	// グローバルユニキャストであっても自身のインターフェースに付いたIPは拒否する
-	local := map[netip.Addr]struct{}{
-		netip.MustParseAddr("2001:db8::1"): {},
-		netip.MustParseAddr("8.8.8.8"):     {},
-	}
-	err := checkAddress(netip.MustParseAddr("2001:db8::1"), local)
-	if err == nil || !strings.Contains(err.Error(), "local interface IP") {
-		t.Fatalf("checkAddress() = %v, want local interface IP error", err)
-	}
-	err = checkAddress(netip.MustParseAddr("8.8.8.8"), local)
-	if err == nil || !strings.Contains(err.Error(), "local interface IP") {
-		t.Fatalf("checkAddress() = %v, want local interface IP error", err)
-	}
-	if err := checkAddress(netip.MustParseAddr("1.1.1.1"), local); err != nil {
-		t.Fatalf("checkAddress() = %v, want no error", err)
-	}
-}
+	t.Run("paranoid enabled", func(t *testing.T) {
+		dialer, err := (&Opt{Timeout: time.Second, Paranoid: true}).dialer()
+		if err != nil {
+			t.Fatalf("dialer() error = %v", err)
+		}
+		if dialer.ControlContext == nil {
+			t.Fatal("ControlContext should be set when paranoid mode is enabled")
+		}
+		if err := dialer.ControlContext(context.Background(), "tcp4", "8.8.8.8:21", nil); err != nil {
+			t.Errorf("public address should be allowed: %v", err)
+		}
+		err = dialer.ControlContext(context.Background(), "tcp4", "127.0.0.1:21", nil)
+		if !errors.Is(err, egressguard.ErrBlocked) {
+			t.Errorf("ControlContext(127.0.0.1) = %v, want ErrBlocked", err)
+		}
+	})
 
-func Test_loadLocalIPs(t *testing.T) {
-	ips, err := loadLocalIPs()
-	if err != nil {
-		t.Fatalf("loadLocalIPs() error = %v", err)
-	}
-	// ループバックを持つホストでは必ず 127.0.0.1 と ::1 が含まれる
-	if _, ok := ips[netip.MustParseAddr("127.0.0.1")]; !ok {
-		t.Error("loadLocalIPs() does not contain 127.0.0.1")
-	}
+	t.Run("guard setup failure", func(t *testing.T) {
+		orig := paranoidGuard
+		t.Cleanup(func() { paranoidGuard = orig })
+		paranoidGuard = func() (*egressguard.Guard, error) {
+			return nil, errors.New("getifaddrs failed")
+		}
 
-	err = checkPublicAddress(context.Background(), "tcp", "127.0.0.1:21", nil)
-	if err == nil || !strings.Contains(err.Error(), "paranoid mode") {
-		t.Fatalf("checkPublicAddress() = %v, want paranoid mode error", err)
-	}
+		// 判定できない場合は接続させない (fail closed)
+		_, err := (&Opt{Timeout: time.Second, Paranoid: true}).dialer()
+		if err == nil || !strings.Contains(err.Error(), "getifaddrs failed") {
+			t.Fatalf("dialer() = %v, want guard setup error", err)
+		}
+	})
 }
 
 func TestDoConnect_paranoid(t *testing.T) {
@@ -188,47 +156,9 @@ func TestDoConnect_paranoid(t *testing.T) {
 		t.Run("rejects "+h, func(t *testing.T) {
 			opts := &Opt{Timeout: 5 * time.Second, Hostname: h, Port: port, Paranoid: true}
 			_, err := opts.doConnect()
-			if err == nil {
-				t.Fatal("doConnect should fail in paranoid mode")
-			}
-			if !strings.Contains(err.Error(), "paranoid mode: connection to non-public IP") {
-				t.Fatalf("unexpected error: %v", err)
+			if !errors.Is(err, egressguard.ErrBlocked) {
+				t.Fatalf("doConnect() = %v, want ErrBlocked", err)
 			}
 		})
-	}
-}
-
-func Test_checkPublicAddress_rejectsLocalInterfaceIP(t *testing.T) {
-	orig := localIPs
-	t.Cleanup(func() { localIPs = orig })
-	// グローバルなアドレスでも自身のインターフェースに付いていれば拒否される。
-	// 判定は接続前に行われるため、実際には到達しない。
-	localIPs = func() (map[netip.Addr]struct{}, error) {
-		return map[netip.Addr]struct{}{
-			netip.MustParseAddr("8.8.8.8"): {},
-		}, nil
-	}
-
-	opts := &Opt{Timeout: 5 * time.Second, Hostname: "8.8.8.8", Port: 21, Paranoid: true}
-	_, err := opts.doConnect()
-	if err == nil {
-		t.Fatal("doConnect should fail for a local interface IP")
-	}
-	if !strings.Contains(err.Error(), "local interface IP") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-func Test_checkPublicAddress_interfaceListError(t *testing.T) {
-	orig := localIPs
-	t.Cleanup(func() { localIPs = orig })
-	localIPs = func() (map[netip.Addr]struct{}, error) {
-		return nil, errors.New("getifaddrs failed")
-	}
-
-	// 判定できない場合は接続させない (fail closed)
-	err := checkPublicAddress(context.Background(), "tcp", "8.8.8.8:21", nil)
-	if err == nil || !strings.Contains(err.Error(), "getifaddrs failed") {
-		t.Fatalf("checkPublicAddress() = %v, want interface list error", err)
 	}
 }

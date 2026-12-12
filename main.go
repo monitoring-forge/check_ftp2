@@ -6,14 +6,13 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
-	"net/netip"
 	"os"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/jlaffaye/ftp"
+	"github.com/monitoring-forge/egressguard"
 	"github.com/monitoring-forge/flagrun"
 )
 
@@ -47,95 +46,34 @@ type Opt struct {
 	Version   bool          `short:"v" long:"version" description:"Show version"`
 }
 
-var nonPublicPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("fec0::/10"),
+// paranoidGuard lazily builds the SSRF guard used by paranoid mode. The guard
+// snapshots the host's own interface addresses on creation, so it is created
+// only once per process.
+var paranoidGuard = sync.OnceValues(newParanoidGuard)
+
+func newParanoidGuard() (*egressguard.Guard, error) {
+	return egressguard.New(egressguard.WithInterfaceAddresses())
 }
 
-// localIPs returns the IP addresses assigned to the host's own interfaces,
-// like getifaddrs(3), so a connection back to the host itself is rejected even
-// when the address is globally routable.
-var localIPs = sync.OnceValues(loadLocalIPs)
-
-func loadLocalIPs() (map[netip.Addr]struct{}, error) {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil, fmt.Errorf("failed to list network interfaces: %w", err)
-	}
-	ips := make(map[netip.Addr]struct{})
-	for _, iface := range ifaces {
-		addrs, err := iface.Addrs()
-		if err != nil {
-			return nil, fmt.Errorf("failed to list addresses of %s: %w", iface.Name, err)
-		}
-		for _, addr := range addrs {
-			ipnet, ok := addr.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip, ok := netip.AddrFromSlice(ipnet.IP)
-			if !ok {
-				continue
-			}
-			ips[ip.Unmap()] = struct{}{}
-		}
-	}
-	return ips, nil
-}
-
-// checkPublicAddress is used as net.Dialer.ControlContext to reject
-// connections to non-public IPs after name resolution and before connecting.
-func checkPublicAddress(_ context.Context, _, address string, _ syscall.RawConn) error {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return fmt.Errorf("invalid connection address %q: %w", address, err)
-	}
-	ip, err := netip.ParseAddr(host)
-	if err != nil {
-		return fmt.Errorf("invalid connection IP %q: %w", host, err)
-	}
-	local, err := localIPs()
-	if err != nil {
-		return fmt.Errorf("paranoid mode: failed to list local interface addresses: %w", err)
-	}
-	return checkAddress(ip.WithZone("").Unmap(), local)
-}
-
-func checkAddress(ip netip.Addr, local map[netip.Addr]struct{}) error {
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
-		return fmt.Errorf("paranoid mode: connection to non-public IP %s is forbidden", ip)
-	}
-	for _, prefix := range nonPublicPrefixes {
-		if prefix.Contains(ip) {
-			return fmt.Errorf("paranoid mode: connection to non-public IP %s is forbidden", ip)
-		}
-	}
-	if _, ok := local[ip]; ok {
-		return fmt.Errorf("paranoid mode: connection to local interface IP %s is forbidden", ip)
-	}
-	return nil
-}
-
-func (o *Opt) dialer() *net.Dialer {
+func (o *Opt) dialer() (*net.Dialer, error) {
 	dialer := &net.Dialer{
 		Timeout:   o.Timeout,
 		KeepAlive: 30 * time.Second,
 	}
-	if o.Paranoid {
-		dialer.ControlContext = checkPublicAddress
+	if !o.Paranoid {
+		return dialer, nil
 	}
-	return dialer
+	guard, err := paranoidGuard()
+	if err != nil {
+		return nil, fmt.Errorf("paranoid mode: failed to prepare address policy: %w", err)
+	}
+	// The hook runs after name resolution and before connecting, so it checks
+	// the IP address actually used and is not bypassed by DNS rebinding.
+	dialer.ControlContext = guard.ControlContext
+	return dialer, nil
 }
 
 func (o *Opt) dialOptions() []ftp.DialOption {
-	options := []ftp.DialOption{}
-
-	options = append(options, ftp.DialWithTimeout(o.Timeout))
-
 	tlsConfig := &tls.Config{
 		InsecureSkipVerify: !o.VerifySSL,
 	}
@@ -143,15 +81,26 @@ func (o *Opt) dialOptions() []ftp.DialOption {
 		tlsConfig.ServerName = o.SNI
 	}
 
+	options := []ftp.DialOption{
+		ftp.DialWithTimeout(o.Timeout),
+		ftp.DialWithDialFunc(o.dialFunc(tlsConfig)),
+	}
 	if o.Explicit {
 		options = append(options, ftp.DialWithExplicitTLS(tlsConfig))
 	}
+	return options
+}
 
-	// The FTP control and data connections share this dial function, so
-	// paranoid mode also rejects client-requested data connections (PORT/PASV)
-	// to non-public addresses.
-	dialFunc := func(_, _ string) (net.Conn, error) {
-		dialer := o.dialer()
+// dialFunc ignores the address requested by the FTP library and always dials
+// the configured host and port. Both the control and data connections use it,
+// so paranoid mode also rejects data connections (PASV/PORT) to non-public
+// addresses.
+func (o *Opt) dialFunc(tlsConfig *tls.Config) func(network, address string) (net.Conn, error) {
+	return func(_, _ string) (net.Conn, error) {
+		dialer, err := o.dialer()
+		if err != nil {
+			return nil, err
+		}
 		tcpMode := "tcp"
 		if o.TCP4 {
 			tcpMode = "tcp4"
@@ -165,17 +114,13 @@ func (o *Opt) dialOptions() []ftp.DialOption {
 		}
 		if o.SSL && !o.Explicit {
 			tlsconn := tls.Client(conn, tlsConfig)
-			err = tlsconn.Handshake()
-			if err != nil {
+			if err := tlsconn.Handshake(); err != nil {
 				return nil, err
 			}
 			return tlsconn, nil
 		}
 		return conn, nil
 	}
-	options = append(options, ftp.DialWithDialFunc(dialFunc))
-
-	return options
 }
 
 type ftpConnectResult struct {
