@@ -1,10 +1,11 @@
 module github.com/monitoring-forge/check_ftp2
 
-go 1.26.0
+go 1.27.1
 
 require (
 	github.com/fclairamb/ftpserverlib v0.34.0
 	github.com/jlaffaye/ftp v0.2.4
+	github.com/monitoring-forge/egressguard v0.0.2
 	github.com/monitoring-forge/flagrun v0.0.11
 	github.com/spf13/afero v1.16.1
 )

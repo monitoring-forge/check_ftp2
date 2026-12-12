@@ -8,9 +8,11 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jlaffaye/ftp"
+	"github.com/monitoring-forge/egressguard"
 	"github.com/monitoring-forge/flagrun"
 )
 
@@ -40,14 +42,38 @@ type Opt struct {
 	TCP4      bool          `short:"4" description:"use tcp4 only"`
 	TCP6      bool          `short:"6" description:"use tcp6 only"`
 	VerifySSL bool          `long:"verify-ssl" description:"Verify SSL certificate, --sni must be specified"`
+	Paranoid  bool          `long:"paranoid" description:"reject local and private connection addresses"`
 	Version   bool          `short:"v" long:"version" description:"Show version"`
 }
 
+// paranoidGuard lazily builds the SSRF guard used by paranoid mode. The guard
+// snapshots the host's own interface addresses on creation, so it is created
+// only once per process.
+var paranoidGuard = sync.OnceValues(newParanoidGuard)
+
+func newParanoidGuard() (*egressguard.Guard, error) {
+	return egressguard.New(egressguard.WithInterfaceAddresses())
+}
+
+func (o *Opt) dialer() (*net.Dialer, error) {
+	dialer := &net.Dialer{
+		Timeout:   o.Timeout,
+		KeepAlive: 30 * time.Second,
+	}
+	if !o.Paranoid {
+		return dialer, nil
+	}
+	guard, err := paranoidGuard()
+	if err != nil {
+		return nil, fmt.Errorf("paranoid mode: failed to prepare address policy: %w", err)
+	}
+	// The hook runs after name resolution and before connecting, so it checks
+	// the IP address actually used and is not bypassed by DNS rebinding.
+	dialer.ControlContext = guard.ControlContext
+	return dialer, nil
+}
+
 func (o *Opt) dialOptions() []ftp.DialOption {
-	options := []ftp.DialOption{}
-
-	options = append(options, ftp.DialWithTimeout(o.Timeout))
-
 	tlsConfig := &tls.Config{
 		InsecureSkipVerify: !o.VerifySSL,
 	}
@@ -55,14 +81,25 @@ func (o *Opt) dialOptions() []ftp.DialOption {
 		tlsConfig.ServerName = o.SNI
 	}
 
+	options := []ftp.DialOption{
+		ftp.DialWithTimeout(o.Timeout),
+		ftp.DialWithDialFunc(o.dialFunc(tlsConfig)),
+	}
 	if o.Explicit {
 		options = append(options, ftp.DialWithExplicitTLS(tlsConfig))
 	}
+	return options
+}
 
-	dialFunc := func(_, _ string) (net.Conn, error) {
-		dialer := &net.Dialer{
-			Timeout:   o.Timeout,
-			KeepAlive: 30 * time.Second,
+// dialFunc ignores the address requested by the FTP library and always dials
+// the configured host and port. Both the control and data connections use it,
+// so paranoid mode also rejects data connections (PASV/PORT) to non-public
+// addresses.
+func (o *Opt) dialFunc(tlsConfig *tls.Config) func(network, address string) (net.Conn, error) {
+	return func(_, _ string) (net.Conn, error) {
+		dialer, err := o.dialer()
+		if err != nil {
+			return nil, err
 		}
 		tcpMode := "tcp"
 		if o.TCP4 {
@@ -77,17 +114,13 @@ func (o *Opt) dialOptions() []ftp.DialOption {
 		}
 		if o.SSL && !o.Explicit {
 			tlsconn := tls.Client(conn, tlsConfig)
-			err = tlsconn.Handshake()
-			if err != nil {
+			if err := tlsconn.Handshake(); err != nil {
 				return nil, err
 			}
 			return tlsconn, nil
 		}
 		return conn, nil
 	}
-	options = append(options, ftp.DialWithDialFunc(dialFunc))
-
-	return options
 }
 
 type ftpConnectResult struct {

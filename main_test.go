@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	ftpserver "github.com/fclairamb/ftpserverlib"
+	"github.com/monitoring-forge/egressguard"
 )
 
 func Test_replaceReplacer(t *testing.T) {
@@ -86,6 +91,73 @@ func Test_opt_verifyOptions(t *testing.T) {
 			err := tt.opt.verifyOptions([]string{})
 			if (err != nil) != tt.wantErr {
 				t.Errorf("verifyOptions() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func Test_Opt_dialer(t *testing.T) {
+	t.Run("paranoid disabled", func(t *testing.T) {
+		dialer, err := (&Opt{Timeout: time.Second}).dialer()
+		if err != nil {
+			t.Fatalf("dialer() error = %v", err)
+		}
+		if dialer.ControlContext != nil {
+			t.Fatal("ControlContext should be nil when paranoid mode is disabled")
+		}
+	})
+
+	t.Run("paranoid enabled", func(t *testing.T) {
+		dialer, err := (&Opt{Timeout: time.Second, Paranoid: true}).dialer()
+		if err != nil {
+			t.Fatalf("dialer() error = %v", err)
+		}
+		if dialer.ControlContext == nil {
+			t.Fatal("ControlContext should be set when paranoid mode is enabled")
+		}
+		if err := dialer.ControlContext(context.Background(), "tcp4", "8.8.8.8:21", nil); err != nil {
+			t.Errorf("public address should be allowed: %v", err)
+		}
+		err = dialer.ControlContext(context.Background(), "tcp4", "127.0.0.1:21", nil)
+		if !errors.Is(err, egressguard.ErrBlocked) {
+			t.Errorf("ControlContext(127.0.0.1) = %v, want ErrBlocked", err)
+		}
+	})
+
+	t.Run("guard setup failure", func(t *testing.T) {
+		orig := paranoidGuard
+		t.Cleanup(func() { paranoidGuard = orig })
+		paranoidGuard = func() (*egressguard.Guard, error) {
+			return nil, errors.New("getifaddrs failed")
+		}
+
+		// 判定できない場合は接続させない (fail closed)
+		_, err := (&Opt{Timeout: time.Second, Paranoid: true}).dialer()
+		if err == nil || !strings.Contains(err.Error(), "getifaddrs failed") {
+			t.Fatalf("dialer() = %v, want guard setup error", err)
+		}
+	})
+}
+
+func TestDoConnect_paranoid(t *testing.T) {
+	driver := newFtpTestDriver(t, false, ftpserver.ClearOrEncrypted)
+	server := startTestFTPServer(t, driver)
+
+	host, port := parseServerAddr(t, server.Addr())
+
+	t.Run("disabled by default", func(t *testing.T) {
+		opts := &Opt{Timeout: 5 * time.Second, Hostname: host, Port: port}
+		if _, err := opts.doConnect(); err != nil {
+			t.Fatalf("doConnect failed: %v", err)
+		}
+	})
+
+	for _, h := range []string{"127.0.0.1", "localhost"} {
+		t.Run("rejects "+h, func(t *testing.T) {
+			opts := &Opt{Timeout: 5 * time.Second, Hostname: h, Port: port, Paranoid: true}
+			_, err := opts.doConnect()
+			if !errors.Is(err, egressguard.ErrBlocked) {
+				t.Fatalf("doConnect() = %v, want ErrBlocked", err)
 			}
 		})
 	}

@@ -48,6 +48,7 @@ Application Options:
   -4                use tcp4 only
   -6                use tcp6 only
       --verify-ssl  Verify SSL certificate, --sni must be specified
+      --paranoid    reject local and private connection addresses
   -v, --version     Show version
 
 Help Options:
@@ -65,6 +66,7 @@ Help Options:
 | `--explicit` | - | Connect with explicit TLS (FTPES). The connection starts as plain FTP and upgrades to TLS via `AUTH TLS`. |
 | `--sni` | - | Server Name Indication (SNI) hostname sent during the TLS handshake. Required when `--verify-ssl` is used. |
 | `--verify-ssl` | - | Verify the server TLS certificate. `--sni` must also be specified. |
+| `--paranoid` | - | Reject connections to local and private addresses (SSRF protection). Disabled by default. |
 | `-4` | - | Use IPv4 only. |
 | `-6` | - | Use IPv6 only. |
 | `--version` | `-v` | Show the version and exit. |
@@ -111,6 +113,40 @@ check_ftp2 -H ftp.example.com -p 21 --explicit --verify-ssl --sni ftp.example.co
 ```bash
 check_ftp2 -H ftp.example.com -p 21 -4
 ```
+
+### Restrict connection addresses (SSRF protection)
+
+```bash
+check_ftp2 -H ftp.example.com -p 21 --paranoid
+```
+
+Paranoid mode checks each resolved IP immediately before connecting and rejects
+loopback, private, link-local, shared carrier-grade NAT, multicast, unspecified,
+documentation, and other non-public or reserved addresses. Addresses assigned to
+the host's own network interfaces are rejected as well, even when they are
+globally routable. Address checks are provided by
+[egressguard](https://github.com/monitoring-forge/egressguard).
+
+The check runs as `net.Dialer.ControlContext`, that is, after name resolution
+and immediately before the socket is connected, so the address that is actually
+connected to is the one that was checked. It applies to both the control
+connection and FTP data connections (including PASV/PORT addresses supplied by
+the server), and a rejected connection returns CRITICAL:
+
+```
+FTP CRITICAL: connection failed: dial tcp 127.0.0.1:21: egressguard: destination address is blocked: 127.0.0.1 (tcp4) on 127.0.0.1 port 21 []
+```
+
+IPv6 NAT64 well-known prefix (`64:ff9b::/96`) addresses are not rejected as a
+whole; instead the embedded IPv4 address is checked, so NAT64-translated private
+destinations are rejected while translated public destinations are allowed.
+
+If the interface addresses cannot be listed when the check starts, the
+connection is rejected as CRITICAL. The addresses are captured once at startup.
+
+It is disabled by default; in particular, the default hostname `127.0.0.1` is
+rejected when enabled. Network-level controls are still needed where address
+translation or routing can map public addresses to internal services.
 
 ## Output
 
