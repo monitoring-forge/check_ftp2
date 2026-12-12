@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.0.16](https://github.com/monitoring-forge/check_ftp2/compare/v0.0.15...v0.0.16) - 2026-12-12
+
+- go: bump the dependencies group with 3 updates by @dependabot[bot] in https://github.com/monitoring-forge/check_ftp2/pull/72
+- feat: add --paranoid option to reject local and private connection ad… by @kazeburo in https://github.com/monitoring-forge/check_ftp2/pull/74
+- Sync files with `monitoring-forge/github-common` by @monitoring-forge-files-sync-action[bot] in https://github.com/monitoring-forge/check_ftp2/pull/75
+
 ## [v0.0.15](https://github.com/monitoring-forge/check_ftp2/compare/v0.0.14...v0.0.15) - 2026-12-07
 
 - Sync files with `monitoring-forge/github-common` by @monitoring-forge-files-sync-action[bot] in https://github.com/monitoring-forge/check_ftp2/pull/55
