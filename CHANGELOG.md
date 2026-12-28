@@ -1,5 +1,14 @@
 # Changelog
 
+## [v0.0.17](https://github.com/monitoring-forge/check_ftp2/compare/v0.0.16...v0.0.17) - 2026-12-28
+
+- Sync files with `monitoring-forge/github-common` by @monitoring-forge-files-sync-action[bot] in https://github.com/monitoring-forge/check_ftp2/pull/77
+- ci: bump Songmu/tagpr from 1.22.0 to 1.22.1 in the tagpr group by @dependabot[bot] in https://github.com/monitoring-forge/check_ftp2/pull/79
+- go: bump github.com/fclairamb/ftpserverlib from 0.34.0 to 0.35.0 in the dependencies group across 1 directory by @dependabot[bot] in https://github.com/monitoring-forge/check_ftp2/pull/80
+- ci: bump actions/create-github-app-token from 3.4.0 to 3.5.0 in the dependencies group by @dependabot[bot] in https://github.com/monitoring-forge/check_ftp2/pull/81
+- fix: support immutable releases by @kazeburo in https://github.com/monitoring-forge/check_ftp2/pull/82
+- ci: attest release archives by @kazeburo in https://github.com/monitoring-forge/check_ftp2/pull/83
+
 ## [v0.0.16](https://github.com/monitoring-forge/check_ftp2/compare/v0.0.15...v0.0.16) - 2026-12-12
 
 - go: bump the dependencies group with 3 updates by @dependabot[bot] in https://github.com/monitoring-forge/check_ftp2/pull/72
