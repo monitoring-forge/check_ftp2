@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.0.18](https://github.com/monitoring-forge/check_ftp2/compare/v0.0.17...v0.0.18) - 2027-01-02
+
+- go: bump golang.org/x/text from 0.44.0 to 0.45.0 in the golang-x group by @dependabot[bot] in https://github.com/monitoring-forge/check_ftp2/pull/84
+- Sync files with `monitoring-forge/github-common` by @monitoring-forge-files-sync-action[bot] in https://github.com/monitoring-forge/check_ftp2/pull/87
+- go: bump github.com/fclairamb/ftpserverlib from 0.35.0 to 0.35.1 in the dependencies group by @dependabot[bot] in https://github.com/monitoring-forge/check_ftp2/pull/85
+
 ## [v0.0.17](https://github.com/monitoring-forge/check_ftp2/compare/v0.0.16...v0.0.17) - 2026-12-28
 
 - Sync files with `monitoring-forge/github-common` by @monitoring-forge-files-sync-action[bot] in https://github.com/monitoring-forge/check_ftp2/pull/77
